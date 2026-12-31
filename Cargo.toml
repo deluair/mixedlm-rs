@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/mixedlm-core", "crates/mixedlm-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Md Deluair Hossen"]
+description = "Sparse Cholesky nested/crossed Linear Mixed Models (REML/ML, Henderson MME, repeated R structures, Kenward-Roger/Satterthwaite, BLUPs, LRT, ICC/R2) and Laplace/AGQ GLMM engine in pure Rust"
+readme = "README.md"
+keywords = ["mixed-models", "lme4", "reml", "kenward-roger", "glmm"]
+categories = ["science", "mathematics", "algorithms"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

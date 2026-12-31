@@ -1,0 +1,11 @@
+[package]
+name = "mixedlm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure std-only sparse Cholesky Linear Mixed Models and GLMM engine"
+
+[dependencies]
+
+[dev-dependencies]

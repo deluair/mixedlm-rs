@@ -1,0 +1,73 @@
+{
+  "repo": "mixedlm-rs",
+  "crate": "mixedlm",
+  "domain": "econometrics",
+  "measured_at_utc": "2026-12-31T01:52:49Z",
+  "primary_host": "m5",
+  "engines": {
+    "rust_m5": {
+      "median_ms": 15.87,
+      "scale_ms_median": 15.87,
+      "single_thread_median_ms": 16.7,
+      "peak_rss_mib": 3.469,
+      "single_thread_peak_rss_mib": 3.484,
+      "n_obs": 4443,
+      "threads": "auto (<= 8 via std::thread::scope); 1-thread also measured"
+    },
+    "python_m5": {
+      "median_ms": 5007.146,
+      "scale_ms_median": 5007.146,
+      "peak_rss_mib": 73.625,
+      "n_obs": 4443,
+      "threads": 1
+    },
+    "r_m5": {
+      "median_ms": 4435.768,
+      "scale_ms_median": 4435.768,
+      "peak_rss_mib": 184.266,
+      "n_obs": 4443,
+      "threads": 1
+    }
+  },
+  "speedups": {
+    "rust_vs_python": 315.5,
+    "rust_1t_vs_python": 299.84,
+    "rust_vs_r": 279.5,
+    "rust_1t_vs_r": 265.62
+  },
+  "parity": {
+    "max_abs_diff": 9.681260793037438e-09,
+    "max_rel_diff": 9.681260793037438e-09,
+    "r_gls_beta_max_abs_diff": 8.304907000988848e-08,
+    "crossed_beta": 4.196909486609002e-11,
+    "crossed_ll": 2.8421709430404007e-13,
+    "crossed_phi_a": 0.0,
+    "crossed_kr_se": 2.7122679102653535e-10,
+    "crossed_icc_adj": 7.799828560806077e-10,
+    "crossed_r2_marg": 5.898317390062857e-10,
+    "crossed_r2_cond": 1.0836709307682213e-10,
+    "rep_un_beta": 2.1075197143005653e-10,
+    "rep_un_ll": 3.694822225952521e-12,
+    "rep_cs_beta": 1.252715708943697e-10,
+    "rep_cs_ll": 3.524291969370097e-12,
+    "rep_ar1_beta": 2.7907842703456254e-11,
+    "rep_ar1_ll": 4.888534022029489e-12,
+    "rep_arh1_beta": 1.8469906437612593e-09,
+    "rep_arh1_ll": 3.979039320256561e-13,
+    "rep_toep_beta": 6.467959501321729e-10,
+    "rep_toep_ll": 3.922195901395753e-12,
+    "rep_sppow_beta": 7.558708103871936e-10,
+    "rep_sppow_ll": 9.492850949754938e-12,
+    "r_nested_beta": 2.6096680372234005e-09,
+    "r_nested_ll": 4.1154635255225e-11,
+    "r_rep_un_beta": 8.304907000988848e-08,
+    "r_rep_un_ll": 4.217781679471955e-11,
+    "glmm_bin_agq9_beta": 9.681260793037438e-09,
+    "glmm_bin_agq9_ll": 1.1368683772161603e-13,
+    "glmm_pois_agq9_beta": 3.435332684986747e-09,
+    "glmm_pois_agq9_ll": 1.1368683772161603e-13,
+    "scale_un_beta": 2.1464412469640592e-09,
+    "scale_un_ll": 3.8835423765704036e-10,
+    "scale_r_un_beta": 1.867441101754963e-08
+  }
+}
