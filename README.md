@@ -1,64 +1,68 @@
 # mixedlm-rs
 
-Pure `std` Rust sparse Cholesky Linear Mixed Models (`LMM`) and Generalized Linear Mixed Models (`GLMM`) engine (`#![forbid(unsafe_code)]`, zero external crate dependencies).
+Fit linear and generalized linear mixed models from Rust or a local CLI. The two crates have no external Rust dependencies and forbid unsafe code.
 
-Designed as a high-throughput replacement for SPSS `MIXED` & `GENLINMIXED`, R `lme4`/`lmerTest`, and SAS `PROC MIXED` on large nested and crossed random-effects panels and longitudinal repeated-measures designs.
+## Hospital length of stay
 
-## Capabilities
+The [FY 2024 CMS HCRIS extract](data/MANIFEST.md) contains 2,977 hospital reports in 55 state and territory codes. Each report receives equal weight. The outcome is inpatient days divided by discharges, checked row by row. The Gaussian model uses REML, fixed rural and teaching indicators and a random intercept by state code.
 
-- **Sparse Cholesky Profiled REML & ML (`fit_lmm`)**:
-  - Bates-Maechler-Bolker-Walker (2015 `lme4`) sparse Cholesky factorization of $\Lambda(\theta)^\top Z^\top R^{-1} Z \Lambda(\theta) + I = P^\top L(\theta) L(\theta)^\top P$ and Henderson's Mixed Model Equations.
-  - Supports **nested AND crossed** multi-way random intercepts and correlated (`UN`) or uncorrelated (`DIAG`) random slopes, with **AMD** (Approximate Minimum Degree) and **RCM** (Reverse Cuthill-McKee) fill-reducing sparse orderings.
-- **Repeated-Measures Residual Covariance Structures ($R$)**:
-  - `ID` (scaled identity)
-  - `UN` (unstructured via log-Cholesky parameterization)
-  - `CS` (compound symmetry)
-  - `AR(1)` and `ARH(1)` (homogeneous & heterogeneous first-order autoregressive)
-  - `TOEP` (stationary Toeplitz via Levinson-Durbin PACF guaranteeing strict positive definiteness)
-  - `SP(POW)` (spatial / continuous-time power $\rho^{d_{ij}}$ over 1D or multi-dimensional coordinates)
-  - Pattern-grouped sufficient-statistics contraction with exact analytical REML/ML gradients for pure repeated-measures workloads.
-- **Finite-Sample Inference & Diagnostics (`inference`)**:
-  - Exact **Satterthwaite (1946)** and **Kenward-Roger (1997 / 2009 KR2)** finite-sample denominator degrees of freedom, scaled $F^* / t^*$ statistics, and small-sample adjusted covariance $\hat{\Phi}_A$ (supporting both block-diagonal repeated models and crossed random effects via Woodbury + sparse $L$).
-  - Conditional and unconditional (Henderson MME) **BLUPs & Prediction Error Variances (PEVs)** via Takahashi sparse inverse recursion.
-  - **Boundary-aware variance-component LRTs** (`0.5 * chi2(q) + 0.5 * chi2(q - 1)`, Self & Liang 1987 / Stram & Lee 1994).
-  - **ICC** (adjusted & unadjusted, total & per-term) and **Nakagawa & Schielzeth (2013) / Johnson (2014)** marginal & conditional $R^2$.
-- **Non-Gaussian GLMMs (`fit_glmm`)**:
-  - **Penalized IRLS (PIRLS) + Sparse Cholesky Laplace** approximation (supporting arbitrary nested & crossed random effects) and parallel **Adaptive Gauss-Hermite Quadrature (`AGQ`)** via `std::thread::scope` for clustered Binomial (`Logit`, `Probit`, `CLogLog`), Poisson (`Log`), and Negative Binomial (`Log`) outcomes, including GLMM Nakagawa-Schielzeth (2017) marginal & conditional $R^2$.
-
-## Workspace Layout
-
-- `crates/mixedlm-core`: Pure `std` library (`[dependencies]` empty, `#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`)
-- `crates/mixedlm-cli`: Zero-dependency `mixedlm` CLI (`fit-lmm`, `fit-csv`, `fit-glmm`, `lrt`, `to-binary`, `benchmark`) supporting JSON, RFC-4180 CSV (with `lme4`-style random formulas), and native binary (`MXLM`) inputs
-- `benchmarks/`: Deterministic data generator (`generate_data.py`), parity/scale runner (`run_benchmarks.py`) against R `nlme::lme` / `nlme::gls` and Python `numpy`/`scipy`, and `results.json`
-- `scripts/verify.sh`: Local CI gate (zero `.github/workflows`, zero-leakage scan, `fmt`, `clippy -D warnings`, `cargo test --release`, `ruff`, idempotent parity/scale benchmark)
-
-## CLI Usage
-
-```bash
-cargo build --release -p mixedlm-cli
-./target/release/mixedlm fit-lmm --input model.json
-./target/release/mixedlm fit-csv --input panel.csv --y score --x time,trt --random "(1|school)+(1+time|class)" --ddf KR2
-./target/release/mixedlm fit-glmm --input glmm.json
-./target/release/mixedlm lrt --full full.json --reduced reduced.json --null boundary --q 1
-./target/release/mixedlm to-binary --input model.json --output model.mxlm
-./target/release/mixedlm fit-lmm --input model.mxlm
-```
-
-## Measured Parity & Scale Benchmark
-
-Evaluated on Apple Silicon (`primary_host = "m5"`) across a 1,200-subject (`N = 4,443` obs) longitudinal `UN` REML mixed model (plus full KR2 DDF & ICC/$R^2$ in Rust), alongside non-circular parity checks for 3-level nested LMM (`R nlme::lme`), 2-way crossed LMM + KR/ICC/$R^2$, all 6 repeated-measures $R$ structures (`UN`, `CS`, `AR(1)`, `ARH(1)`, `TOEP`, `SP(POW)`), and Binomial/Poisson `AGQ(9)` GLMMs:
-
-- **Thread-count disclosure:** `mixedlm` supports both `--threads 1` (single-threaded) and `--threads 0` (`auto <= 8` via `std::thread::scope`). Both single-threaded and multi-threaded Rust timings are measured and disclosed alongside 1-thread Python and R baselines.
-
-| Engine | Median Time (ms) | Peak RSS (MiB) | Speedup | Max Abs Diff |
+| Fixed effect | Estimate, days | Model SE | CRV2 SE | Cluster bootstrap SE |
 |---|---:|---:|---:|---:|
-| `mixedlm` (`rust_m5`, release, `<= 8` threads) | 17.271 | 3.969 | 39.43x vs Python / 68.95x vs R | 9.68e-09 |
-| `mixedlm` (`rust_m5`, release, `1` thread) | 17.709 | 4.000 | 38.45x vs Python / 67.25x vs R | 9.68e-09 |
-| Python (`numpy`/`scipy` REML, `1` thread) | 680.925 | 73.156 | 1.00x | reference |
-| R (`nlme::gls`, `1` thread) | 1190.845 | 157.781 | 0.57x vs Python | reference (`logLik` diff `4.22e-11`, `beta` diff `8.30e-08`) |
+| Intercept | 4.25294 | 0.11610 | 0.13054 | 0.12885 |
+| Rural | −0.06467 | 0.13646 | 0.09703 | 0.09243 |
+| Teaching | 0.75928 | 0.13524 | 0.09066 | 0.08845 |
 
-## Local Verification
+Teaching hospitals averaged 0.76 additional days per discharge after adjustment for rural status and the state intercept. The estimated state variance was 0.06460 days² and residual variance was 13.18616 days², giving an adjusted ICC of 0.00488. The largest observed report average was 184.69 days. The linear model retains that long tail. These are descriptive associations within the extract.
 
-```bash
-./scripts/verify.sh
+The bootstrap used 999 draws of whole state-code clusters with seed 42 and fixed variance components. R `nlme::lme` gave a maximum coefficient difference of 8.57 × 10⁻⁸ or less. An independent NumPy calculation of all eight sandwich matrices at the same fitted covariance agreed within 3 × 10⁻¹⁶. CRV2 here uses a symmetric leverage correction in whitened coordinates. Other choices of matrix square root can give different estimates.
+
+A separate binomial logit model of teaching status on the rural indicator with a state random intercept gave a rural coefficient of 0.18821 log odds. Nine-point adaptive quadrature and a separate SciPy implementation agreed within 2.44 × 10⁻⁸ on both fixed coefficients.
+
+## Run locally
+
+```sh
+cargo build --release --bins
+target/release/mixedlm fit-csv --input data/cms_hcris_fy2024_sth.csv \
+  --y alos --x rural,teaching --random '(1|state)' --ddf residual --vcov CRV2
+
+target/release/mixedlm fit-csv --input data/cms_hcris_fy2024_sth.csv \
+  --y alos --x rural,teaching --random '(1|state)' --ddf KR2 --vcov BOOT:999:42
 ```
+
+`fit-csv` adds an intercept unless given `--no-intercept`. A term such as `(1+time|subject)` fits correlated random coefficients. Use `||` for a diagonal covariance. Give nested units globally unique labels. Use `--repeated 'AR(1)' --subject subject --visit visit` for discrete ordered visits. For irregular distance use `SP(POW)` with `--coords`.
+
+- CSV reads UTF-8 and quoted fields. By default an incomplete model row fails. `--omit-missing` removes rows with empty fields, dots, NA, N/A, NaN or null in selected columns, including group labels. Check `omitted` and `n_obs`.
+- A scaled column-pivoted Householder QR rejects aliased fixed effects by default. `--drop-aliased` selects independent columns and lists exclusions under `aliased`. Examine the retained coefficients before interpreting contrasts.
+- `--vcov` accepts HC0–HC3, CRV1–CRV3, `HAC:lags` or `BOOT:draws:seed`. The separate `robust` object preserves the original model-based tests. HC and Bartlett HAC operate on whitened rows in input order. HAC restarts at independent components, except in ordinary regression where it spans the series. CRV1 multiplies by G/(G−1). CRV3 uses the unscaled inverse residual projection. Singular resamples and unit leverage adjustments fail.
+- `fit-lmm --input model.json` accepts numeric `y`, row-major `x`, and `g_terms` with `name`, integer `levels`, matrix `z` and `cov_type`. JSON arrays must be complete and finite. `to-binary` converts LMM specifications to MXLM. For `fit-glmm`, specify `family`, `link`, and `method` (Laplace or AGQ). Set `q_points` for AGQ.
+
+## Same-host panel benchmark
+
+The [daily 49-industry extract](data/MANIFEST.md) has 6,748 dates from January 2000 through October 2026. Stacking all 49 decimal returns once per date gives 330,652 observations. All engines fit the same intercept-only REML model with a random date intercept and independent residuals. This measures cross-industry comovement under a simple working covariance. It ignores serial dependence and persistent industry effects.
+
+| Engine | Compute ms | Wall ms | Compute / Rust | Wall / Rust | Max absolute difference |
+|---|---:|---:|---:|---:|---:|
+| Rust | 0.041833 | 17.740 | 1.00× | 1.00× | 0.000e+00 |
+| Clang | 0.042000 | 19.946 | 1.00× | 1.12× | 4.441e-16 |
+| NumPy | 0.684875 | 74.974 | 16.37× | 4.23× | 1.776e-15 |
+| R nlme | 637.000000 | 771.336 | 15227.21× | 43.48× | 1.155e-14 |
+| Stata mixed | 2513.000000 | 3289.198 | 60072.19× | 185.42× | 3.496e-11 |
+
+The table comes from [results.json](benchmarks/results.json). Each cell reports the median of nine fresh processes per engine on one Apple M4. Engine order rotates. Compute uses one fit inside each process, including Stata `timer on 1`. Wall time spans launch, loading the same two-column CSV, fitting, output and exit. Shared decompression and reshaping occur before the benchmark. Ratios divide each median by the Rust median.
+
+Rust, C and NumPy use the balanced variance decomposition. Rust uses guarded sums of squares and recenters poorly conditioned groups. C centers on the first observation. Both native builds target the host CPU with optimization level 3. R `nlme::lme` and StataNow SE `mixed, reml` perform iterative general-purpose fits and construct richer model objects. The measured speed ratios apply only to this workload. Sub-millisecond kernel times are sensitive to cache state and scheduling.
+
+Maximum absolute differences compare every run against the first Rust run for the intercept, two variance components and REML log likelihood **per observation**. The gate is 1 × 10⁻¹⁰. The complete sparse Rust CSV fit also runs outside the timers and must match the summary fit. Independent iterative optimizers on other models have separate tolerances and individual discrepancies in the receipt.
+
+## Model scope and limits
+
+- `fit_lmm` uses sparse Cholesky and Henderson equations for nested and crossed intercepts and slopes under ML or REML. Residual structures include ID, diagonal, UN, CS, AR(1), ARH(1), Toeplitz and spatial power. Outputs include BLUPs, conditional and unconditional prediction error variances, ICC and marginal and conditional R².
+- Satterthwaite, Kenward–Roger and KR2 are finite-sample approximations. Inspect `converged` and covariance boundaries. The likelihood-ratio command requires matching observations and weights and, under REML, identical fixed designs. The caller must establish nesting and justify the selected reference distribution.
+- Robust GLS treats fitted variance components as fixed. Clusters are connected components of random and repeated factors. Dense whitening supports up to 2,048 observations per component. Crossed terms can join all observations into one component, precluding cluster inference.
+- Laplace supports crossed GLMMs. AGQ accepts one clustered term with up to three random coefficients and 1–31 nodes per dimension. Families include binomial, Poisson and negative binomial. SPSS and SAS outputs were not independently verified.
+
+## Verification
+
+`./scripts/verify.sh` runs local file checks, formatting, Clippy, release tests, Ruff, empirical comparisons and generated regression fixtures. No hosted CI runs. The full benchmark environment uses macOS, Rust with Clippy and rustfmt, Clang, uv, Rscript with nlme and data.table, Python with NumPy and SciPy, and a licensed Stata SE. Set `MIXEDLM_PYTHON` and `STATA` to override the executable paths. The full gate requires all engines.
+
+To refresh the receipt, run `/tmp/sota-venv/bin/python benchmarks/run_benchmarks.py` and replace the timing table with its output. The verification command checks the saved table and reruns the fits without rewriting the receipt. See the [codebase ledger](docs/CODEBASE_LEDGER.md) for numerical conventions and remaining limitations.

@@ -964,8 +964,7 @@ impl<'a> SparseCholFactor<'a> {
         }
         let p = b.cols;
         let mut out = DenseMatrix::zeros(n, p);
-        for k in 0..n {
-            let orig = self.pattern.perm[k];
+        for (k, &orig) in self.pattern.perm.iter().enumerate() {
             out.row_mut(k).copy_from_slice(b.row(orig));
         }
         for k in 0..n {

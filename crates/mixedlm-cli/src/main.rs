@@ -10,6 +10,7 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use mixedlm_core::robust::{robust, Vcov};
 use mixedlm_core::{
     compute_icc_and_r2, compute_kr, contrast_with_kr, decode_lmm_binary, encode_lmm_binary,
     estimate_with_kr, fit_glmm, fit_lmm, variance_component_lrt, ContrastResult, CovType, CsvTable,
@@ -63,7 +64,7 @@ fn print_usage() {
         "mixedlm — Sparse Cholesky LMM & GLMM Engine\n\
          Usage:\n\
            mixedlm fit-lmm   --input <file.json|file.mxlm|-> [--output <out.json>] [--threads N]\n\
-           mixedlm fit-csv   --input <data.csv> --y <col> --x <c1,c2> [--random \"(1|g)\"] [--repeated <cov> --subject <col> --visit <col>] [--output <out.json>]\n\
+           mixedlm fit-csv   --input <data.csv> --y <col> --x <c1,c2> [--omit-missing] [--drop-aliased] [--vcov <method>] [--random \"(1|g)\"] [--repeated <cov> --subject <col> --visit <col>] [--output <out.json>]\n\
            mixedlm fit-glmm  --input <file.json|-> [--output <out.json>] [--threads N]\n\
            mixedlm lrt       --full <full.json|full.mxlm> --reduced <red.json|red.mxlm> [--null boundary|chi2] [--q <df>]\n\
            mixedlm to-binary --input <file.json> --output <file.mxlm>\n\
@@ -459,6 +460,9 @@ fn handle_fit_csv(args: &[String]) -> Result<(), MixedLmError> {
     let mut y_col: Option<String> = None;
     let mut x_cols: Vec<String> = Vec::new();
     let mut add_intercept = true;
+    let mut vcov = None;
+    let mut omit = false;
+    let mut drop_aliases = false;
     let mut random_formula = String::new();
     let mut rep_cov_str: Option<String> = None;
     let mut subj_col: Option<String> = None;
@@ -502,6 +506,16 @@ fn handle_fit_csv(args: &[String]) -> Result<(), MixedLmError> {
                     .get(i)
                     .ok_or_else(|| MixedLmError::InvalidInput("missing --x".to_string()))?;
                 x_cols = raw.split(',').map(|s| s.trim().to_string()).collect();
+            }
+            "--omit-missing" => omit = true,
+            "--drop-aliased" => drop_aliases = true,
+            "--vcov" => {
+                i += 1;
+                vcov = Some(
+                    args.get(i)
+                        .ok_or_else(|| MixedLmError::InvalidInput("missing --vcov method".into()))?
+                        .to_ascii_uppercase(),
+                );
             }
             "--no-intercept" => add_intercept = false,
             "--random" => {
@@ -590,9 +604,46 @@ fn handle_fit_csv(args: &[String]) -> Result<(), MixedLmError> {
         .ok_or_else(|| MixedLmError::InvalidInput("--input <data.csv> required".to_string()))?;
     let yc = y_col.ok_or_else(|| MixedLmError::InvalidInput("--y <col> required".to_string()))?;
     let raw_csv = read_text(&inp)?;
-    let table = CsvTable::parse(&raw_csv)?;
+    let mut table = CsvTable::parse(&raw_csv)?;
+    let mut columns = vec![yc.as_str()];
+    columns.extend(x_cols.iter().map(String::as_str).filter(|x| !x.is_empty()));
+    columns.extend(
+        random_formula
+            .split(['(', ')', '+', '|', ' '])
+            .map(str::trim)
+            .filter(|x| !matches!(*x, "" | "0" | "1")),
+    );
+    if rep_cov_str.is_some() {
+        columns.extend(subj_col.as_deref());
+        columns.extend(visit_col.as_deref());
+        columns.extend(coord_cols.iter().flatten().map(String::as_str));
+    }
+    let omitted = table.retain_complete(&columns)?;
+    if omitted > 0 && !omit {
+        return Err(MixedLmError::InvalidInput(format!(
+            "{omitted} incomplete observations, use --omit-missing for complete cases"
+        )));
+    }
     let y = table.get_f64_col(&yc)?;
-    let (x, x_names) = table.build_x_matrix(&x_cols, add_intercept)?;
+    let (mut x, mut x_names) = table.build_x_matrix(&x_cols, add_intercept)?;
+    let mut aliases = Vec::new();
+    if drop_aliases {
+        let kept = x.independent_columns()?;
+        let mut reduced = DenseMatrix::zeros(x.rows, kept.len());
+        for i in 0..x.rows {
+            for (j, &k) in kept.iter().enumerate() {
+                reduced.set(i, j, x.get(i, k));
+            }
+        }
+        aliases = x_names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !kept.contains(i))
+            .map(|(_, s)| JsonValue::String(s.clone()))
+            .collect();
+        x_names = kept.iter().map(|&i| x_names[i].clone()).collect();
+        x = reduced;
+    }
     let g_terms = table.parse_random_clauses(&random_formula)?;
     let r_side = if let Some(cov_s) = rep_cov_str {
         let sc = subj_col.ok_or_else(|| {
@@ -621,7 +672,52 @@ fn handle_fit_csv(args: &[String]) -> Result<(), MixedLmError> {
         num_threads,
     };
     let fit = fit_lmm(&spec)?;
-    let out = lmm_fit_to_json(&fit, ddf, None)?;
+    let mut out = lmm_fit_to_json(&fit, ddf, None)?;
+    if let JsonValue::Object(ref mut obj) = out {
+        obj.insert("omitted".into(), JsonValue::Number(omitted as f64));
+        obj.insert("aliased".into(), JsonValue::Array(aliases));
+        if let Some(label) = vcov {
+            let err = || {
+                MixedLmError::InvalidInput(
+                    "expected HC0..HC3, CRV1..CRV3, HAC:lags or BOOT:reps:seed".into(),
+                )
+            };
+            let parts: Vec<_> = label.split(':').collect();
+            let method = match parts.as_slice() {
+                ["HC0"] => Vcov::Hc(0),
+                ["HC1"] => Vcov::Hc(1),
+                ["HC2"] => Vcov::Hc(2),
+                ["HC3"] => Vcov::Hc(3),
+                ["CRV1"] => Vcov::Cluster(1),
+                ["CRV2"] => Vcov::Cluster(2),
+                ["CRV3"] => Vcov::Cluster(3),
+                ["HAC", l] => Vcov::Hac(l.parse().map_err(|_| err())?),
+                ["BOOT", n, seed] => Vcov::Bootstrap(
+                    n.parse().map_err(|_| err())?,
+                    seed.parse().map_err(|_| err())?,
+                ),
+                _ => return Err(err()),
+            };
+            let result = robust(&fit, method)?;
+            let cov = &result.covariance;
+            let se = (0..cov.rows)
+                .map(|i| JsonValue::Number(cov.get(i, i).sqrt()))
+                .collect();
+            obj.insert(
+                "robust".into(),
+                JsonValue::Object(BTreeMap::from([
+                    ("method".into(), JsonValue::String(label)),
+                    ("covariance".into(), json_matrix(cov)),
+                    ("se".into(), JsonValue::Array(se)),
+                    ("clusters".into(), JsonValue::Number(result.clusters as f64)),
+                    (
+                        "max_leverage".into(),
+                        JsonValue::Number(result.max_leverage),
+                    ),
+                ])),
+            );
+        }
+    }
     write_text(output_path.as_deref(), &out.to_json_pretty())
 }
 
@@ -1030,6 +1126,7 @@ fn lmm_fit_to_json(
     req_opt: Option<&JsonValue>,
 ) -> Result<JsonValue, MixedLmError> {
     let mut root = BTreeMap::new();
+    root.insert("n_obs".into(), JsonValue::Number(fit.spec.y.len() as f64));
     root.insert("converged".to_string(), JsonValue::Bool(fit.converged));
     root.insert(
         "iterations".to_string(),

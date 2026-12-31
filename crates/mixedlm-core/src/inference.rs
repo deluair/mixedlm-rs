@@ -150,9 +150,15 @@ pub fn variance_component_lrt(
             "LRT requires both models to use the same estimation method (REML or ML)".to_string(),
         ));
     }
-    if full.spec.y.len() != reduced.spec.y.len() {
+    if full.spec.y != reduced.spec.y || full.spec.weights != reduced.spec.weights {
         return Err(MixedLmError::InvalidInput(
-            "LRT models must have the same number of observations".to_string(),
+            "LRT models must have the same responses in order and identical weights".to_string(),
+        ));
+    }
+    if full.spec.method == crate::EstimationMethod::Reml && full.spec.x.data != reduced.spec.x.data
+    {
+        return Err(MixedLmError::InvalidInput(
+            "REML comparisons require identical fixed designs".into(),
         ));
     }
     let lr_stat = (reduced.neg2_log_lik - full.neg2_log_lik).max(0.0);
@@ -187,7 +193,7 @@ pub fn variance_component_lrt(
                 ));
             }
             let w_sum: f64 = comps.iter().map(|c| c.0).sum();
-            if (w_sum - 1.0).abs() > 1e-6 || comps.iter().any(|c| c.0 < 0.0) {
+            if !w_sum.is_finite() || (w_sum - 1.0).abs() > 1e-6 || comps.iter().any(|c| c.0 < 0.0) {
                 return Err(MixedLmError::InvalidInput(
                     "Mixture LRT weights must be non-negative and sum to 1".to_string(),
                 ));
@@ -491,7 +497,7 @@ fn compute_kr_pattern_blocks(
 }
 
 /// Partitions observations `0..N` into independent connected components under G-side and R-side links.
-fn find_obs_components(spec: &LmmSpec, ws: &SparseWorkspace) -> Vec<Vec<usize>> {
+pub(crate) fn find_obs_components(spec: &LmmSpec, ws: &SparseWorkspace) -> Vec<Vec<usize>> {
     let n = ws.n;
     if n == 0 {
         return Vec::new();
@@ -1082,8 +1088,8 @@ fn compute_kr_woodbury_sparse(
         let mut out = DenseMatrix::zeros(n, cols);
         if ws.pure_id_r {
             let inv_s2 = 1.0 / fit.sigma2_resid.max(1e-15);
-            for i in 0..n {
-                let scale = ws.eff_weights[i] * inv_s2;
+            for (i, &weight) in ws.eff_weights.iter().enumerate() {
+                let scale = weight * inv_s2;
                 let src = a.row(i);
                 let dst = out.row_mut(i);
                 for c in 0..cols {
@@ -1258,8 +1264,8 @@ fn compute_kr_woodbury_sparse(
             }
             KrParamKind::RId => {
                 let mut out = DenseMatrix::zeros(n, p);
-                for i in 0..n {
-                    let inv_w = 1.0 / ws.eff_weights[i];
+                for (i, &weight) in ws.eff_weights.iter().enumerate() {
+                    let inv_w = 1.0 / weight;
                     let src = u_mat.row(i);
                     let dst = out.row_mut(i);
                     for j in 0..p {

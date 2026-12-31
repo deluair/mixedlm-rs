@@ -115,7 +115,14 @@ impl GlmmSpec {
                         ));
                     }
                     for (&yi, &ni) in self.y.iter().zip(tr.iter()) {
-                        if !yi.is_finite() || !ni.is_finite() || ni <= 0.0 || yi < 0.0 || yi > ni {
+                        if !yi.is_finite()
+                            || !ni.is_finite()
+                            || ni.fract() != 0.
+                            || yi.fract() != 0.
+                            || ni <= 0.0
+                            || yi < 0.0
+                            || yi > ni
+                        {
                             return Err(MixedLmError::InvalidInput(
                                 "Binomial response must satisfy 0 <= y_i <= trials_i".to_string(),
                             ));
@@ -123,9 +130,9 @@ impl GlmmSpec {
                     }
                 } else {
                     for &yi in &self.y {
-                        if !yi.is_finite() || !(0.0..=1.0).contains(&yi) {
+                        if !yi.is_finite() || yi.fract() != 0. || !(0.0..=1.0).contains(&yi) {
                             return Err(MixedLmError::InvalidInput(
-                                "Bernoulli response must lie in [0, 1]".to_string(),
+                                "Bernoulli response must equal 0 or 1".to_string(),
                             ));
                         }
                     }
@@ -133,9 +140,9 @@ impl GlmmSpec {
             }
             (GlmmFamily::Poisson | GlmmFamily::NegativeBinomial, GlmmLink::Log) => {
                 for &yi in &self.y {
-                    if !yi.is_finite() || yi < 0.0 {
+                    if !yi.is_finite() || yi.fract() != 0. || yi < 0.0 {
                         return Err(MixedLmError::InvalidInput(
-                            "count response must be finite and >= 0".to_string(),
+                            "count response must be a nonnegative integer".to_string(),
                         ));
                     }
                 }
@@ -146,12 +153,23 @@ impl GlmmSpec {
                 ));
             }
         }
+        self.x
+            .check_design(&self.x_names, self.max_iter, self.tol)?;
         for term in &self.g_terms {
-            if term.levels.len() != n || term.z.rows != n || term.z.cols == 0 {
+            if term.levels.len() != n
+                || term.z.rows != n
+                || term.z.cols == 0
+                || n.checked_mul(term.z.cols) != Some(term.z.data.len())
+            {
                 return Err(MixedLmError::InvalidInput(format!(
                     "random term '{}' has mismatched dimensions",
                     term.name
                 )));
+            }
+            if term.z.data.iter().any(|x| !x.is_finite()) {
+                return Err(MixedLmError::InvalidInput(
+                    "non-finite random design".into(),
+                ));
             }
             match term.cov_type {
                 CovType::Id | CovType::Diag | CovType::Un => {}

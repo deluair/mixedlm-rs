@@ -23,30 +23,28 @@ impl CsvTable {
         let mut cur_row = Vec::new();
         let mut cur_field = String::new();
         let mut in_quotes = false;
-        let bytes = input.as_bytes();
-        let mut i = 0;
+        let mut chars = input.trim_start_matches('\u{feff}').chars().peekable();
 
-        while i < bytes.len() {
-            let b = bytes[i];
+        while let Some(b) = chars.next() {
             if in_quotes {
-                if b == b'"' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                if b == '"' {
+                    if chars.peek().copied() == Some('"') {
                         cur_field.push('"');
-                        i += 2;
+                        chars.next();
                         continue;
                     }
                     in_quotes = false;
                 } else {
-                    cur_field.push(b as char);
+                    cur_field.push(b);
                 }
             } else {
                 match b {
-                    b'"' => in_quotes = true,
-                    b',' => {
+                    '"' => in_quotes = true,
+                    ',' => {
                         cur_row.push(cur_field.trim().to_string());
                         cur_field.clear();
                     }
-                    b'\n' => {
+                    '\n' => {
                         cur_row.push(cur_field.trim().to_string());
                         cur_field.clear();
                         if cur_row.len() > 1 || !cur_row[0].is_empty() {
@@ -54,11 +52,10 @@ impl CsvTable {
                         }
                         cur_row = Vec::new();
                     }
-                    b'\r' => {}
-                    _ => cur_field.push(b as char),
+                    '\r' => {}
+                    _ => cur_field.push(b),
                 }
             }
-            i += 1;
         }
         if !cur_field.is_empty() || !cur_row.is_empty() {
             cur_row.push(cur_field.trim().to_string());
@@ -76,6 +73,17 @@ impl CsvTable {
         }
         let headers = lines.remove(0);
         let ncols = headers.len();
+        if headers.iter().any(String::is_empty)
+            || headers
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != ncols
+        {
+            return Err(MixedLmError::ParseError(
+                "empty or duplicate CSV column name".into(),
+            ));
+        }
         for (idx, r) in lines.iter().enumerate() {
             if r.len() != ncols {
                 return Err(MixedLmError::ParseError(format!(
@@ -97,6 +105,24 @@ impl CsvTable {
             .iter()
             .position(|h| h == name)
             .ok_or_else(|| MixedLmError::InvalidInput(format!("CSV missing column '{name}'")))
+    }
+
+    /// Remove incomplete observations using only the named columns.
+    pub fn retain_complete(&mut self, columns: &[&str]) -> Result<usize, MixedLmError> {
+        let indices = columns
+            .iter()
+            .map(|c| self.col_index(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        let before = self.rows.len();
+        self.rows.retain(|row| {
+            indices.iter().all(|&i| {
+                let s = row[i].as_str();
+                !["", ".", "NA", "N/A", "NaN", "null"]
+                    .iter()
+                    .any(|v| s.eq_ignore_ascii_case(v))
+            })
+        });
+        Ok(before - self.rows.len())
     }
 
     /// Extracts a numeric `f64` column.
@@ -221,9 +247,6 @@ impl CsvTable {
 
             let levels = self.get_factor_col(rhs)?;
             let mut z_cols: Vec<Vec<f64>> = Vec::new();
-            for part in lhs.split('*').flat_map(|s| s.split(' ')) {
-                let _ = part;
-            }
             // Split LHS by '+' or whitespace
             for tok in lhs.replace('+', " ").split_whitespace() {
                 if tok == "1" {

@@ -84,7 +84,7 @@ impl JsonValue {
     /// Returns `usize` if this value is a non-negative integer within range.
     pub fn as_usize(&self) -> Option<usize> {
         match self {
-            Self::Number(x) if x.is_finite() && *x >= 0.0 && (*x - x.trunc()).abs() < 1e-9 => {
+            Self::Number(x) if x.is_finite() && *x >= 0.0 && x.fract() == 0.0 => {
                 if *x <= (usize::MAX as f64) {
                     Some(*x as usize)
                 } else {
@@ -127,13 +127,7 @@ impl JsonValue {
                 } else if *x == 0.0 {
                     out.push('0');
                 } else {
-                    let s = format!("{x:.15}");
-                    if s.contains('.') && !s.contains('e') && !s.contains('E') {
-                        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-                        out.push_str(trimmed);
-                    } else {
-                        out.push_str(&s);
-                    }
+                    out.push_str(&format!("{x:?}"));
                 }
             }
             Self::String(s) => write_escaped_str(out, s),

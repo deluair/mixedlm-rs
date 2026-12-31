@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod balanced;
 /// Native little-endian binary (`MXLM`) encoder/decoder for fast large-panel I/O.
 pub mod binio;
 /// G-side and R-side covariance structures (`ID`/`VC`, `DIAG`, `UN`, `CS`, `AR(1)`, `ARH(1)`, `TOEP`, `SP(POW)`).
@@ -32,6 +33,7 @@ pub mod json;
 pub mod linalg;
 /// Sparse Cholesky profiled REML/ML engine and Henderson's MME.
 pub mod lmm;
+pub mod robust;
 /// Sparse CSC matrices, AMD/RCM fill-reducing orderings, and symbolic/numeric sparse Cholesky.
 pub mod sparse;
 

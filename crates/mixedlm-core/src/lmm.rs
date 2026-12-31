@@ -116,8 +116,14 @@ impl LmmSpec {
                 ));
             }
         }
+        self.x
+            .check_design(&self.x_names, self.max_iter, self.tol)?;
         for term in &self.g_terms {
-            if term.levels.len() != n || term.z.rows != n || term.z.cols == 0 {
+            if term.levels.len() != n
+                || term.z.rows != n
+                || term.z.cols == 0
+                || n.checked_mul(term.z.cols) != Some(term.z.data.len())
+            {
                 return Err(MixedLmError::InvalidInput(format!(
                     "random term '{}' has mismatched dimensions",
                     term.name
@@ -150,6 +156,19 @@ impl LmmSpec {
                 return Err(MixedLmError::InvalidInput(
                     "repeated spec dim must be >= 1".to_string(),
                 ));
+            }
+            if !matches!(rep.cov_type, CovType::Id | CovType::Diag | CovType::SpPow) {
+                let mut pairs = std::collections::HashSet::new();
+                if rep
+                    .subjects
+                    .iter()
+                    .zip(&rep.visit_indices)
+                    .any(|pair| !pairs.insert(pair))
+                {
+                    return Err(MixedLmError::InvalidInput(
+                        "duplicate subject/visit pair".into(),
+                    ));
+                }
             }
             let _ = rep.cov_type.num_params(rep.dim)?;
             if rep.visit_indices.iter().any(|&v| v >= rep.dim) {
@@ -407,9 +426,17 @@ impl SparseWorkspace {
             for i in 0..q_u {
                 pat_triplets.push((i, i, 1.0));
             }
-            if pure_id_r {
+            if pure_id_r && g_terms.len() == 1 {
+                let d = g_terms[0].dim;
+                if d > 1 {
+                    for base in (0..q_u).step_by(d) {
+                        add_block_clique_triplets(&[(base, d)], &mut pat_triplets);
+                    }
+                }
+            } else if pure_id_r {
+                let mut active_blocks = Vec::with_capacity(g_terms.len());
                 for obs_i in 0..n {
-                    let mut active_blocks: Vec<(usize, usize)> = Vec::with_capacity(g_terms.len());
+                    active_blocks.clear();
                     for t in &g_terms {
                         let base = t.offset + t.levels[obs_i] * t.dim;
                         active_blocks.push((base, t.dim));
@@ -921,13 +948,7 @@ impl SparseWorkspace {
             yvy -= dot(&c_y, &c_y);
         }
 
-        let rxx_lower = match xvx.cholesky() {
-            Ok(l) => l,
-            Err(_) => {
-                let (l, _) = xvx.cholesky_with_ridge(1e-10)?;
-                l
-            }
-        };
+        let rxx_lower = xvx.cholesky()?;
         let beta = DenseMatrix::chol_solve_vec(&rxx_lower, &xvy)?;
         let phi = {
             let eye = DenseMatrix::identity(self.p);
@@ -949,7 +970,12 @@ impl SparseWorkspace {
                 EstimationMethod::Ml => n_f,
                 EstimationMethod::Reml => df_reml,
             };
-            let sigma2 = (r_vinv_r / denom).max(1e-12);
+            let sigma2 = r_vinv_r / denom;
+            if !sigma2.is_finite() || sigma2 <= 0. {
+                return Err(MixedLmError::NumericalError(
+                    "degenerate profiled variance".into(),
+                ));
+            }
             let n2ll = match spec.method {
                 EstimationMethod::Ml => {
                     n_f * (two_pi * sigma2).ln() + n_f + logdet_r + 2.0 * half_ld_l
@@ -1337,13 +1363,7 @@ impl SparseWorkspace {
             cache.push(PatCache { ps, r_inv, d1_list });
         }
 
-        let rxx = match xvx.cholesky() {
-            Ok(l) => l,
-            Err(_) => {
-                let (l, _) = xvx.cholesky_with_ridge(1e-10)?;
-                l
-            }
-        };
+        let rxx = xvx.cholesky()?;
         let beta = DenseMatrix::chol_solve_vec(&rxx, &xvy)?;
         let phi = DenseMatrix::chol_solve_mat(&rxx, &DenseMatrix::identity(p))?;
         let r_vinv_r = (yvy - dot(&beta, &xvy)).max(0.0);
@@ -1361,7 +1381,12 @@ impl SparseWorkspace {
                 EstimationMethod::Ml => n_f,
                 EstimationMethod::Reml => df_reml,
             };
-            let s2 = (r_vinv_r / denom).max(1e-12);
+            let s2 = r_vinv_r / denom;
+            if !s2.is_finite() || s2 <= 0. {
+                return Err(MixedLmError::NumericalError(
+                    "degenerate profiled variance".into(),
+                ));
+            }
             let n2ll = match spec.method {
                 EstimationMethod::Ml => n_f * (two_pi * s2).ln() + n_f + logdet_r,
                 EstimationMethod::Reml => {
@@ -1505,7 +1530,37 @@ pub fn fit_lmm(spec: &LmmSpec) -> Result<LmmFit, MixedLmError> {
         }
     }
 
-    let (best_x, total_iters, converged) = if dim_opt == 0 {
+    let balanced = if let [term] = ws.g_terms.as_slice() {
+        let width = ws.n / term.num_levels;
+        if ws.p == 1
+            && term.dim == 1
+            && spec.weights.is_none()
+            && spec.r_side.is_none()
+            && width >= 2
+            && ws.n.is_multiple_of(width)
+            && spec.x.data.iter().chain(&term.z_raw.data).all(|&v| v == 1.)
+            && term
+                .levels
+                .iter()
+                .enumerate()
+                .all(|(i, &id)| id == i / width)
+        {
+            Some(crate::balanced::fit_balanced(&spec.y, width, spec.method)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let (best_x, total_iters, converged) = if let Some(fit) = balanced {
+        (
+            vec![(fit.group_variance / fit.residual_variance).sqrt()],
+            0,
+            true,
+        )
+    } else if let Some(solution) = intercept_root(&ws, spec) {
+        solution
+    } else if dim_opt == 0 {
         (Vec::new(), 0, true)
     } else if let Some(ref pstats) = ws.pattern_stats {
         let eval_fg = |x: &[f64]| -> (f64, Vec<f64>) {
@@ -1603,7 +1658,11 @@ pub fn fit_lmm(spec: &LmmSpec) -> Result<LmmFit, MixedLmError> {
         EstimationMethod::Reml => ws.n.saturating_sub(ws.p).max(1) as f64,
     };
     let aic = eval.neg2_ll + 2.0 * d_params;
-    let aicc = aic + (2.0 * d_params * (d_params + 1.0)) / (n_eff - d_params - 1.0).max(1.0);
+    let aicc = if n_eff > d_params + 1.0 {
+        aic + 2.0 * d_params * (d_params + 1.0) / (n_eff - d_params - 1.0)
+    } else {
+        f64::NAN
+    };
     let bic_n = if ws.rep_blocks.is_empty() {
         n_eff
     } else {
@@ -1795,6 +1854,90 @@ fn compute_random_term_fits(
     }
 
     Ok(out)
+}
+
+// For a single random intercept, Z'WZ is diagonal. Differentiate the
+// profiled deviance in variance-ratio units, including the REML trace.
+// Return None to retain the general optimizer if no interior root is bracketed.
+fn intercept_root(ws: &SparseWorkspace, spec: &LmmSpec) -> Option<(Vec<f64>, usize, bool)> {
+    if !ws.pure_id_r
+        || ws.g_terms.len() != 1
+        || ws.g_terms[0].dim != 1
+        || !ws.g_terms[0].z_raw.data.iter().all(|&z| z == 1.)
+    {
+        return None;
+    }
+    let xx = ws.xtx_base.as_ref()?;
+    let xy = ws.xty_base.as_ref()?;
+    let zx = ws.ztx_base.as_ref()?;
+    let zy = ws.zty_base.as_ref()?;
+    let weights = &ws.ztz_base.as_ref()?.values;
+    let reml = spec.method == EstimationMethod::Reml;
+    let df = (ws.n - if reml { ws.p } else { 0 }) as f64;
+    let score = |ratio: f64| -> Option<f64> {
+        let mut a = xx.clone();
+        let mut b = xy.clone();
+        let mut c = ws.yty_base;
+        for (i, &y) in zy.iter().enumerate() {
+            let f = ratio / (1. + ratio * weights[i]);
+            let x = zx.row(i);
+            c -= f * y * y;
+            for (j, &u) in x.iter().enumerate() {
+                b[j] -= f * u * y;
+                for (v, w) in a.row_mut(j).iter_mut().zip(x) {
+                    *v -= f * u * w;
+                }
+            }
+        }
+        let (inv, _) = a.spd_inv_logdet().ok()?;
+        let beta = inv.matvec(&b).ok()?;
+        let sigma = (c - dot(&beta, &b)) / df;
+        if sigma <= 0. {
+            return None;
+        }
+        let mut grad = 0.;
+        for (i, &y) in zy.iter().enumerate() {
+            let x = zx.row(i);
+            let f = 1. / (1. + ratio * weights[i]);
+            let leverage = if reml {
+                x.iter()
+                    .enumerate()
+                    .map(|(j, v)| v * dot(inv.row(j), x))
+                    .sum()
+            } else {
+                0.
+            };
+            grad += weights[i] * f - f * f * (leverage + (y - dot(x, &beta)).powi(2) / sigma);
+        }
+        grad.is_finite().then_some(grad)
+    };
+    if score(0.)? >= 0. {
+        return None;
+    }
+    let mut lo = 0.;
+    let mut hi = 1.;
+    let mut bracketed = false;
+    for iter in 2..=spec.max_iter {
+        if !bracketed {
+            if score(hi)? < 0. {
+                lo = hi;
+                hi *= 2.;
+                continue;
+            }
+            bracketed = true;
+            continue;
+        }
+        let mid = (lo + hi) * 0.5;
+        if score(mid)? < 0. {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo <= spec.tol.clamp(1e-14, 1e-12) * (1. + mid) {
+            return Some((vec![((lo + hi) * 0.5).sqrt()], iter, true));
+        }
+    }
+    None
 }
 
 fn compute_ols_resid_var(spec: &LmmSpec) -> f64 {

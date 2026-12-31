@@ -248,7 +248,7 @@ impl DenseMatrix {
                     sum -= l.get(i, k) * l.get(j, k);
                 }
                 if i == j {
-                    if !sum.is_finite() || sum <= 1e-15 {
+                    if !sum.is_finite() || sum <= f64::EPSILON * self.get(i, i).abs() {
                         return Err(MixedLmError::SingularMatrix(format!(
                             "matrix is not positive definite at pivot {i} (value={sum})"
                         )));
@@ -594,4 +594,87 @@ pub fn dot(a: &[f64], b: &[f64]) -> f64 {
 pub fn quad_form(x: &[f64], a: &DenseMatrix) -> Result<f64, MixedLmError> {
     let ax = a.matvec(x)?;
     Ok(dot(x, &ax))
+}
+
+impl DenseMatrix {
+    /// Independent columns in original order, selected by column-pivoted
+    /// Householder QR after scaling each column to unit norm.
+    pub fn independent_columns(&self) -> Result<Vec<usize>, MixedLmError> {
+        if self.rows.checked_mul(self.cols) != Some(self.data.len())
+            || self.data.iter().any(|v| !v.is_finite())
+        {
+            return Err(MixedLmError::InvalidInput(
+                "invalid fixed-effect matrix".into(),
+            ));
+        }
+        let mut a = self.transpose();
+        for j in 0..self.cols {
+            let col = a.row_mut(j);
+            let scale = col.iter().fold(0_f64, |s, x| s.max(x.abs()));
+            if scale > 0. {
+                let norm = col.iter().map(|x| (x / scale).powi(2)).sum::<f64>().sqrt();
+                for x in col {
+                    *x = (*x / scale) / norm;
+                }
+            }
+        }
+        let mut pivots: Vec<_> = (0..self.cols).collect();
+        let mut rank = 0;
+        let cutoff = (f64::EPSILON.sqrt()).max(f64::EPSILON * self.rows.max(self.cols) as f64);
+        for k in 0..self.rows.min(self.cols) {
+            let mut best = k;
+            let mut norm2 = 0.;
+            for (j, &idx) in pivots.iter().enumerate().skip(k) {
+                let v = &a.row(idx)[k..];
+                let n = dot(v, v);
+                if n > norm2 {
+                    best = j;
+                    norm2 = n;
+                }
+            }
+            if norm2.sqrt() <= cutoff {
+                break;
+            }
+            pivots.swap(k, best);
+            let mut v = a.row(pivots[k])[k..].to_vec();
+            v[0] += norm2.sqrt().copysign(v[0]);
+            let factor = 2. / dot(&v, &v);
+            for &j in &pivots[k + 1..] {
+                let col = &mut a.row_mut(j)[k..];
+                let mult = factor * dot(&v, col);
+                for (x, b) in col.iter_mut().zip(&v) {
+                    *x -= mult * b;
+                }
+            }
+            rank += 1;
+        }
+        pivots.truncate(rank);
+        pivots.sort_unstable();
+        Ok(pivots)
+    }
+    pub(crate) fn check_design(
+        &self,
+        names: &[String],
+        max_iter: usize,
+        tol: f64,
+    ) -> Result<(), MixedLmError> {
+        if self.rows <= self.cols || max_iter == 0 || !tol.is_finite() || tol <= 0. {
+            return Err(MixedLmError::InvalidInput(
+                "require N > p, positive max_iter and finite positive tolerance".into(),
+            ));
+        }
+        let kept = self.independent_columns()?;
+        if kept.len() != self.cols {
+            let aliases: Vec<_> = names
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !kept.contains(i))
+                .map(|(_, s)| s.as_str())
+                .collect();
+            return Err(MixedLmError::InvalidInput(format!(
+                "rank-deficient fixed effects, remove aliased columns {aliases:?}"
+            )));
+        }
+        Ok(())
+    }
 }
