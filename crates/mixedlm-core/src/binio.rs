@@ -33,6 +33,28 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
+    }
+
+    fn check_count(
+        &self,
+        count: usize,
+        elem_size: usize,
+        label: &str,
+    ) -> Result<usize, MixedLmError> {
+        let total_bytes = count.checked_mul(elem_size).ok_or_else(|| {
+            MixedLmError::ParseError(format!("MXLM byte size overflow for '{label}'"))
+        })?;
+        if total_bytes > self.remaining() {
+            return Err(MixedLmError::ParseError(format!(
+                "MXLM header declares {count} '{label}' ({total_bytes} bytes), exceeding remaining {} bytes",
+                self.remaining()
+            )));
+        }
+        Ok(count)
+    }
+
     fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], MixedLmError> {
         let end = self
             .pos
@@ -69,6 +91,7 @@ impl<'a> Reader<'a> {
 
     fn read_str(&mut self) -> Result<String, MixedLmError> {
         let len = self.read_u32()? as usize;
+        self.check_count(len, 1, "string")?;
         let b = self.read_bytes(len)?;
         std::str::from_utf8(b)
             .map(ToString::to_string)
@@ -186,7 +209,9 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
             "unsupported MXLM version {ver}"
         )));
     }
-    let n = rd.read_u64()? as usize;
+    let n_raw = rd.read_u64()?;
+    let n = usize::try_from(n_raw)
+        .map_err(|_| MixedLmError::ParseError("MXLM n exceeds usize".to_string()))?;
     let p = rd.read_u32()? as usize;
     let method = match rd.read_u32()? {
         0 => EstimationMethod::Reml,
@@ -205,17 +230,28 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
     };
     let max_iter = rd.read_u32()? as usize;
     let tol = rd.read_f64()?;
+    if !tol.is_finite() || tol <= 0.0 {
+        return Err(MixedLmError::ParseError(
+            "MXLM tolerance must be finite and positive".to_string(),
+        ));
+    }
     let num_threads = rd.read_u32()? as usize;
 
+    rd.check_count(n, 8, "y")?;
     let mut y = Vec::with_capacity(n);
     for _ in 0..n {
         y.push(rd.read_f64()?);
     }
-    let mut x_data = Vec::with_capacity(n * p);
-    for _ in 0..(n * p) {
+    let np = n
+        .checked_mul(p)
+        .ok_or_else(|| MixedLmError::ParseError("MXLM n*p overflow".to_string()))?;
+    rd.check_count(np, 8, "x")?;
+    let mut x_data = Vec::with_capacity(np);
+    for _ in 0..np {
         x_data.push(rd.read_f64()?);
     }
     let x = DenseMatrix::from_vec(n, p, x_data)?;
+    rd.check_count(p, 4, "x_names")?;
     let mut x_names = Vec::with_capacity(p);
     for _ in 0..p {
         x_names.push(rd.read_str()?);
@@ -223,6 +259,7 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
 
     let has_w = rd.read_bytes(1)?[0];
     let weights = if has_w != 0 {
+        rd.check_count(n, 8, "weights")?;
         let mut w = Vec::with_capacity(n);
         for _ in 0..n {
             w.push(rd.read_f64()?);
@@ -233,18 +270,28 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
     };
 
     let n_g = rd.read_u32()? as usize;
+    rd.check_count(n_g, 12, "g_terms")?;
     let mut g_terms = Vec::with_capacity(n_g);
     for _ in 0..n_g {
         let name = rd.read_str()?;
         let cov_str = rd.read_str()?;
         let cov_type = CovType::parse(&cov_str)?;
         let d = rd.read_u32()? as usize;
+        rd.check_count(n, 8, "g_term.levels")?;
         let mut levels = Vec::with_capacity(n);
         for _ in 0..n {
-            levels.push(rd.read_u64()? as usize);
+            let lv = rd.read_u64()?;
+            levels.push(
+                usize::try_from(lv)
+                    .map_err(|_| MixedLmError::ParseError("level exceeds usize".to_string()))?,
+            );
         }
-        let mut z_data = Vec::with_capacity(n * d);
-        for _ in 0..(n * d) {
+        let nd = n
+            .checked_mul(d)
+            .ok_or_else(|| MixedLmError::ParseError("MXLM n*d overflow".to_string()))?;
+        rd.check_count(nd, 8, "g_term.z")?;
+        let mut z_data = Vec::with_capacity(nd);
+        for _ in 0..nd {
             z_data.push(rd.read_f64()?);
         }
         let z = DenseMatrix::from_vec(n, d, z_data)?;
@@ -261,10 +308,16 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
         let cov_str = rd.read_str()?;
         let cov_type = CovType::parse(&cov_str)?;
         let dim = rd.read_u32()? as usize;
+        rd.check_count(n, 8, "r_side.subjects")?;
         let mut subjects = Vec::with_capacity(n);
         for _ in 0..n {
-            subjects.push(rd.read_u64()? as usize);
+            let s = rd.read_u64()?;
+            subjects.push(
+                usize::try_from(s)
+                    .map_err(|_| MixedLmError::ParseError("subject exceeds usize".to_string()))?,
+            );
         }
+        rd.check_count(n, 4, "r_side.visit_indices")?;
         let mut visit_indices = Vec::with_capacity(n);
         for _ in 0..n {
             visit_indices.push(rd.read_u32()? as usize);
@@ -272,6 +325,10 @@ pub fn decode_lmm_binary(bytes: &[u8]) -> Result<LmmSpec, MixedLmError> {
         let has_coords = rd.read_bytes(1)?[0];
         let coords = if has_coords != 0 {
             let cd = rd.read_u32()? as usize;
+            let ncd = n
+                .checked_mul(cd)
+                .ok_or_else(|| MixedLmError::ParseError("MXLM n*cd overflow".to_string()))?;
+            rd.check_count(ncd, 8, "r_side.coords")?;
             let mut pts = Vec::with_capacity(n);
             for _ in 0..n {
                 let mut pt = Vec::with_capacity(cd);

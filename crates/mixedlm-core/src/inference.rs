@@ -1458,28 +1458,113 @@ fn compute_kr_woodbury_sparse(
             }
         }
     } else {
-        // General crossed + repeated R: compute V^{-1} V_i via Woodbury columns when needed,
-        // or exact trace via block R + Woodbury
+        // General crossed + repeated R: build Woodbury trace context ONCE and compute tr(V^{-1} V_i V^{-1} V_j)
+        let wt_ctx = WoodburyTraceCtx::build(ws, &lam_blocks, &m_inv, &r_chols)?;
+        let eye = DenseMatrix::identity(n);
+        let mut vinv_vi_list = Vec::with_capacity(q);
+        for pk in &params {
+            let vi = wt_ctx.apply_v_kind(fit, ws, pk, &eye)?;
+            vinv_vi_list.push(wt_ctx.apply_vinv_col(&vi)?);
+        }
         for i in 0..q {
             for j in 0..=i {
-                // Exact general trace without N x N matrix: compute V^{-1} V_i e_k?
-                // Even faster: when N <= 2500, V_i is sparse/block-structured, or compute Z^T V^{-1} R_i V^{-1} Z.
-                // Let's build R^{-1} V_i via block/G-side and use Woodbury directly on columns of size N if N <= 2500,
-                // else exact q_u x q_u reduction!
-                // Wait: for crossed + repeated R with G-side, let's compute exact R_b contributions + q_u x q_u!
-                let val = compute_general_tr_vinv_vi_vinv_vj(
-                    fit,
-                    ws,
-                    &params[i],
-                    &params[j],
-                    &lam_blocks,
-                    &m_inv,
-                    &r_chols,
-                )?;
+                let val = vinv_vi_list[i].trace_product(&vinv_vi_list[j])?;
                 tr_vv.set(i, j, val);
                 tr_vv.set(j, i, val);
             }
         }
+
+        let phi = &fit.phi;
+        let mut info = DenseMatrix::zeros(q, q);
+        for i in 0..q {
+            let phi_pi = phi.matmul(&p_star[i])?;
+            for j in 0..=i {
+                let tr_q = phi.trace_product(&q_mats[i][j])?;
+                let phi_pj = phi.matmul(&p_star[j])?;
+                let tr_pp = phi_pi.trace_product(&phi_pj)?;
+                let val = 0.5 * (tr_vv.get(i, j) - 2.0 * tr_q + tr_pp);
+                info.set(i, j, val);
+                info.set(j, i, val);
+            }
+        }
+        let (w, _) = info.sym_spd_pinv(1e-12)?;
+
+        let mut r_mats = if kr2 {
+            vec![vec![DenseMatrix::zeros(p, p); q]; q]
+        } else {
+            Vec::new()
+        };
+        let mut tr_v_d2_v_d1 = if kr2 {
+            vec![vec![vec![0.0; q]; q]; q]
+        } else {
+            Vec::new()
+        };
+
+        if kr2 {
+            let r_offset = params
+                .iter()
+                .position(|pk| matches!(pk, KrParamKind::RRepeated { .. }))
+                .unwrap_or(q);
+            let q_r = q.saturating_sub(r_offset);
+            let mut d2_blocks_all = Vec::with_capacity(ws.rep_blocks.len());
+            for blk in &ws.rep_blocks {
+                let d2_all = ws.rep_cov_type.deriv2_submatrix(
+                    ws.rep_dim,
+                    &fit.r_theta,
+                    &blk.visit_indices,
+                    blk.coords.as_deref(),
+                )?;
+                d2_blocks_all.push(d2_all);
+            }
+
+            for k1 in 0..q_r {
+                for k2 in 0..=k1 {
+                    let mut d2_full = DenseMatrix::zeros(n, n);
+                    let mut any_nz = false;
+                    for (blk, d2_all) in ws.rep_blocks.iter().zip(d2_blocks_all.iter()) {
+                        let d2 = &d2_all[k1][k2];
+                        if d2.data.iter().all(|&v| v == 0.0) {
+                            continue;
+                        }
+                        any_nz = true;
+                        for (ra, &oa) in blk.obs_indices.iter().enumerate() {
+                            let wa = ws.eff_weights[oa].sqrt();
+                            for (rb, &ob) in blk.obs_indices.iter().enumerate() {
+                                let val = d2.get(ra, rb) / (wa * ws.eff_weights[ob].sqrt());
+                                if val != 0.0 {
+                                    d2_full.set(oa, ob, val);
+                                }
+                            }
+                        }
+                    }
+                    if !any_nz {
+                        continue;
+                    }
+                    let d2_u = d2_full.matmul(&u_mat)?;
+                    let rij = u_mat.transpose_mul(&d2_u)?;
+                    r_mats[r_offset + k1][r_offset + k2] = rij.clone();
+                    if k1 != k2 {
+                        r_mats[r_offset + k2][r_offset + k1] = rij.clone();
+                    }
+
+                    let vinv_d2 = wt_ctx.apply_vinv_col(&d2_full)?;
+                    let phi_rij = phi.matmul(&rij)?;
+                    for m_k in 0..q {
+                        let tr_full = vinv_d2.trace_product(&vinv_vi_list[m_k])?;
+                        let tr_q = phi.trace_product(&d2_u.transpose_mul(&b_mats[m_k])?)?;
+                        let phi_pm = phi.matmul(&p_star[m_k])?;
+                        let tr_proj = phi_rij.trace_product(&phi_pm)?;
+                        let val = tr_full - 2.0 * tr_q + tr_proj;
+                        tr_v_d2_v_d1[m_k][r_offset + k1][r_offset + k2] = val;
+                        if k1 != k2 {
+                            tr_v_d2_v_d1[m_k][r_offset + k2][r_offset + k1] = val;
+                        }
+                    }
+                }
+            }
+        }
+
+        return finalize_kr_precompute(phi, &w, &p_star, &q_mats, &r_mats, &tr_v_d2_v_d1, kr2);
     }
 
     let phi = &fit.phi;
@@ -1497,7 +1582,7 @@ fn compute_kr_woodbury_sparse(
     }
     let (w, _) = info.sym_spd_pinv(1e-12)?;
 
-    let mut r_mats = if kr2 {
+    let r_mats = if kr2 {
         vec![vec![DenseMatrix::zeros(p, p); q]; q]
     } else {
         Vec::new()
@@ -1508,99 +1593,70 @@ fn compute_kr_woodbury_sparse(
         Vec::new()
     };
 
-    if kr2 && !ws.pure_id_r {
-        for blk in &ws.rep_blocks {
-            let m = blk.obs_indices.len();
-            let d2_all = ws.rep_cov_type.deriv2_submatrix(
-                ws.rep_dim,
-                &fit.r_theta,
-                &blk.visit_indices,
-                blk.coords.as_deref(),
-            )?;
-            let r_offset = params
-                .iter()
-                .position(|pk| matches!(pk, KrParamKind::RRepeated { .. }))
-                .unwrap_or(q);
-            let mut u_b = DenseMatrix::zeros(m, p);
-            for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
-                u_b.row_mut(r).copy_from_slice(u_mat.row(obs_i));
-            }
-            for k1 in 0..d2_all.len() {
-                for k2 in 0..=k1 {
-                    let mut d2 = d2_all[k1][k2].clone();
-                    for (ra, &oa) in blk.obs_indices.iter().enumerate() {
-                        let wa = ws.eff_weights[oa].sqrt();
-                        for (rb, &ob) in blk.obs_indices.iter().enumerate() {
-                            d2.set(ra, rb, d2.get(ra, rb) / (wa * ws.eff_weights[ob].sqrt()));
-                        }
-                    }
-                    let rij_b = u_b.transpose_mul(&d2.matmul(&u_b)?)?;
-                    for (dst, &src) in r_mats[r_offset + k1][r_offset + k2]
-                        .data
-                        .iter_mut()
-                        .zip(rij_b.data.iter())
-                    {
-                        *dst += src;
-                    }
-                    if k1 != k2 {
-                        for (dst, &src) in r_mats[r_offset + k2][r_offset + k1]
-                            .data
-                            .iter_mut()
-                            .zip(rij_b.data.iter())
-                        {
-                            *dst += src;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     finalize_kr_precompute(phi, &w, &p_star, &q_mats, &r_mats, &tr_v_d2_v_d1, kr2)
 }
 
-fn compute_general_tr_vinv_vi_vinv_vj(
-    fit: &LmmFit,
-    ws: &SparseWorkspace,
-    pk_i: &KrParamKind,
-    pk_j: &KrParamKind,
-    lam_blocks: &[DenseMatrix],
-    m_inv: &DenseMatrix,
-    r_chols: &[DenseMatrix],
-) -> Result<f64, MixedLmError> {
-    // Exact V^{-1} = R^{-1} - P_Z M^{-1} P_Z^T where P_Z = R^{-1} Z Lambda (N x q_u)
-    let n = ws.n;
-    let q_u = ws.q_u;
-    let z_dense = ws.z_csc.to_dense();
-    let mut lam_dense = DenseMatrix::zeros(q_u, q_u);
-    for (term, lam) in ws.g_terms.iter().zip(lam_blocks.iter()) {
-        let d = term.dim;
-        for lev in 0..term.num_levels {
-            let off = term.offset + lev * d;
-            for r in 0..d {
-                for c in 0..d {
-                    lam_dense.set(off + r, off + c, lam.get(r, c));
+struct WoodburyTraceCtx<'a> {
+    n: usize,
+    q_u: usize,
+    pz: DenseMatrix,
+    m_inv: &'a DenseMatrix,
+    r_chols: &'a [DenseMatrix],
+    rep_blocks: &'a [crate::lmm::RepBlock],
+}
+
+impl<'a> WoodburyTraceCtx<'a> {
+    fn build(
+        ws: &'a SparseWorkspace,
+        lam_blocks: &[DenseMatrix],
+        m_inv: &'a DenseMatrix,
+        r_chols: &'a [DenseMatrix],
+    ) -> Result<Self, MixedLmError> {
+        let n = ws.n;
+        let q_u = ws.q_u;
+        let z_dense = ws.z_csc.to_dense();
+        let mut lam_dense = DenseMatrix::zeros(q_u, q_u);
+        for (term, lam) in ws.g_terms.iter().zip(lam_blocks.iter()) {
+            let d = term.dim;
+            for lev in 0..term.num_levels {
+                let off = term.offset + lev * d;
+                for r in 0..d {
+                    for c in 0..d {
+                        lam_dense.set(off + r, off + c, lam.get(r, c));
+                    }
                 }
             }
         }
-    }
-    let z_lam = z_dense.matmul(&lam_dense)?;
-    let mut pz = DenseMatrix::zeros(n, q_u);
-    for (blk, l_b) in ws.rep_blocks.iter().zip(r_chols.iter()) {
-        let m = blk.obs_indices.len();
-        let mut sub = DenseMatrix::zeros(m, q_u);
-        for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
-            sub.row_mut(r).copy_from_slice(z_lam.row(obs_i));
+        let z_lam = z_dense.matmul(&lam_dense)?;
+        let mut pz = DenseMatrix::zeros(n, q_u);
+        for (blk, l_b) in ws.rep_blocks.iter().zip(r_chols.iter()) {
+            let m = blk.obs_indices.len();
+            let mut sub = DenseMatrix::zeros(m, q_u);
+            for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
+                sub.row_mut(r).copy_from_slice(z_lam.row(obs_i));
+            }
+            let sol = DenseMatrix::chol_solve_mat(l_b, &sub)?;
+            for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
+                pz.row_mut(obs_i).copy_from_slice(sol.row(r));
+            }
         }
-        let sol = DenseMatrix::chol_solve_mat(l_b, &sub)?;
-        for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
-            pz.row_mut(obs_i).copy_from_slice(sol.row(r));
-        }
+        Ok(Self {
+            n,
+            q_u,
+            pz,
+            m_inv,
+            r_chols,
+            rep_blocks: &ws.rep_blocks,
+        })
     }
 
-    // Build V^{-1} (N x N only when needed for small/medium crossed+repeated R) or directly apply V_i, V_j
-    // Using V^{-1} = R^{-1} - P_Z M^{-1} P_Z^T:
-    let apply_v_kind = |pk: &KrParamKind, rhs: &DenseMatrix| -> Result<DenseMatrix, MixedLmError> {
+    fn apply_v_kind(
+        &self,
+        fit: &LmmFit,
+        ws: &SparseWorkspace,
+        pk: &KrParamKind,
+        rhs: &DenseMatrix,
+    ) -> Result<DenseMatrix, MixedLmError> {
         let cols = rhs.cols;
         match *pk {
             KrParamKind::GId { .. } | KrParamKind::GDiag { .. } | KrParamKind::GUn { .. } => {
@@ -1613,7 +1669,7 @@ fn compute_general_tr_vinv_vi_vinv_vj(
                 let term = &ws.g_terms[term_idx];
                 let d_mat = g_deriv_matrix(pk, term.dim);
                 let zt_r = ws.z_csc.transpose_mul_dense(rhs)?;
-                let mut dz = DenseMatrix::zeros(q_u, cols);
+                let mut dz = DenseMatrix::zeros(self.q_u, cols);
                 for lev in 0..term.num_levels {
                     let off = term.offset + lev * term.dim;
                     for r in 0..term.dim {
@@ -1632,8 +1688,8 @@ fn compute_general_tr_vinv_vi_vinv_vj(
                 ws.z_csc.mul_dense(&dz)
             }
             KrParamKind::RRepeated { param_idx } => {
-                let mut out = DenseMatrix::zeros(n, cols);
-                for blk in &ws.rep_blocks {
+                let mut out = DenseMatrix::zeros(self.n, cols);
+                for blk in self.rep_blocks {
                     let m = blk.obs_indices.len();
                     let d1_all = ws.rep_cov_type.deriv1_submatrix(
                         ws.rep_dim,
@@ -1661,11 +1717,11 @@ fn compute_general_tr_vinv_vi_vinv_vj(
             }
             KrParamKind::RId => Ok(rhs.clone()),
         }
-    };
+    }
 
-    let apply_vinv_col = |rhs: &DenseMatrix| -> Result<DenseMatrix, MixedLmError> {
-        let mut b = DenseMatrix::zeros(n, rhs.cols);
-        for (blk, l_b) in ws.rep_blocks.iter().zip(r_chols.iter()) {
+    fn apply_vinv_col(&self, rhs: &DenseMatrix) -> Result<DenseMatrix, MixedLmError> {
+        let mut b = DenseMatrix::zeros(self.n, rhs.cols);
+        for (blk, l_b) in self.rep_blocks.iter().zip(self.r_chols.iter()) {
             let m = blk.obs_indices.len();
             let mut r_b = DenseMatrix::zeros(m, rhs.cols);
             for (r, &obs_i) in blk.obs_indices.iter().enumerate() {
@@ -1676,22 +1732,15 @@ fn compute_general_tr_vinv_vi_vinv_vj(
                 b.row_mut(obs_i).copy_from_slice(sol.row(r));
             }
         }
-        if q_u > 0 {
-            let pzt_r = pz.transpose_mul(rhs)?;
-            let corr = pz.matmul(&m_inv.matmul(&pzt_r)?)?;
+        if self.q_u > 0 {
+            let pzt_r = self.pz.transpose_mul(rhs)?;
+            let corr = self.pz.matmul(&self.m_inv.matmul(&pzt_r)?)?;
             for (dst, &src) in b.data.iter_mut().zip(corr.data.iter()) {
                 *dst -= src;
             }
         }
         Ok(b)
-    };
-
-    let eye = DenseMatrix::identity(n);
-    let vi = apply_v_kind(pk_i, &eye)?;
-    let vj = apply_v_kind(pk_j, &eye)?;
-    let vinv_vi = apply_vinv_col(&vi)?;
-    let vinv_vj = apply_vinv_col(&vj)?;
-    vinv_vi.trace_product(&vinv_vj)
+    }
 }
 
 fn finalize_kr_precompute(

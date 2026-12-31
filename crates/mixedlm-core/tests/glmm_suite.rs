@@ -192,4 +192,69 @@ fn glmm_validation_guards() {
         num_threads: 1,
     };
     assert!(fit_glmm(&bad).is_err());
+
+    let mut bad_nan = bad.clone();
+    bad_nan.y = vec![f64::NAN, 0.0];
+    assert!(fit_glmm(&bad_nan).is_err());
+
+    let mut bad_agq0 = bad.clone();
+    bad_agq0.y = vec![1.0, 0.0];
+    bad_agq0.method = GlmmMethod::Agq(0);
+    assert!(fit_glmm(&bad_agq0).is_err());
+}
+
+#[test]
+fn negbin_low_overdispersion_boundary_converges() {
+    // Generate Poisson counts (alpha -> 0 boundary) and fit Negative Binomial
+    let mut seed = 0x4242_1337_9999_u64;
+    let n_clusters = 25usize;
+    let m = 8usize;
+    let n = n_clusters * m;
+    let mut y = Vec::with_capacity(n);
+    let mut x_data = Vec::with_capacity(n * 2);
+    let mut lev = Vec::with_capacity(n);
+    let z1 = DenseMatrix::from_vec(n, 1, vec![1.0; n]).expect("Z");
+    for c in 0..n_clusters {
+        let u = 0.3 * lcg_normal(&mut seed);
+        for _ in 0..m {
+            let x1 = 0.5 * lcg_normal(&mut seed);
+            let lam = (0.9 + 0.4 * x1 + u).exp().min(20.0);
+            let l_bound = (-lam).exp();
+            let mut k = 0u32;
+            let mut prod = 1.0;
+            loop {
+                k += 1;
+                prod *= lcg_uniform(&mut seed);
+                if prod <= l_bound {
+                    break;
+                }
+            }
+            y.push((k - 1) as f64);
+            x_data.push(1.0);
+            x_data.push(x1);
+            lev.push(c);
+        }
+    }
+    let spec = GlmmSpec {
+        y,
+        x: DenseMatrix::from_vec(n, 2, x_data).expect("X"),
+        x_names: vec!["intercept".into(), "x1".into()],
+        offset: None,
+        g_terms: vec![RandomTermSpec {
+            name: "cluster".into(),
+            levels: lev,
+            z: z1,
+            cov_type: CovType::Id,
+        }],
+        family: GlmmFamily::NegativeBinomial,
+        link: GlmmLink::Log,
+        method: GlmmMethod::Agq(7),
+        ordering: OrderingStrategy::Amd,
+        max_iter: 80,
+        tol: 1e-6,
+        num_threads: 1,
+    };
+    let fit = fit_glmm(&spec).expect("NB boundary fit");
+    assert!(fit.log_lik.is_finite());
+    assert!(fit.overdispersion.is_finite() && fit.overdispersion >= 0.0);
 }

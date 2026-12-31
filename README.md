@@ -52,10 +52,10 @@ Evaluated on Apple Silicon (`primary_host = "m5"`) across a 1,200-subject (`N = 
 
 | Engine | Median Time (ms) | Peak RSS (MiB) | Speedup | Max Abs Diff |
 |---|---:|---:|---:|---:|
-| `mixedlm` (`rust_m5`, release, `<= 8` threads) | 15.870 | 3.469 | 315.50x vs Python / 279.50x vs R | 9.68e-09 |
-| `mixedlm` (`rust_m5`, release, `1` thread) | 16.700 | 3.484 | 299.84x vs Python / 265.62x vs R | 9.68e-09 |
-| Python (`numpy`/`scipy` REML, `1` thread) | 5007.146 | 73.625 | 1.00x | reference |
-| R (`nlme::gls`, `1` thread) | 4435.768 | 184.266 | 1.13x vs Python | reference (`logLik` diff `4.22e-11`, `beta` diff `8.30e-08`) |
+| `mixedlm` (`rust_m5`, release, `<= 8` threads) | 17.271 | 3.969 | 39.43x vs Python / 68.95x vs R | 9.68e-09 |
+| `mixedlm` (`rust_m5`, release, `1` thread) | 17.709 | 4.000 | 38.45x vs Python / 67.25x vs R | 9.68e-09 |
+| Python (`numpy`/`scipy` REML, `1` thread) | 680.925 | 73.156 | 1.00x | reference |
+| R (`nlme::gls`, `1` thread) | 1190.845 | 157.781 | 0.57x vs Python | reference (`logLik` diff `4.22e-11`, `beta` diff `8.30e-08`) |
 
 ## Local Verification
 

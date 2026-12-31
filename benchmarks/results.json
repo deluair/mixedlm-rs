@@ -2,38 +2,38 @@
   "repo": "mixedlm-rs",
   "crate": "mixedlm",
   "domain": "econometrics",
-  "measured_at_utc": "2026-12-31T01:52:49Z",
+  "measured_at_utc": "2026-12-31T02:01:41Z",
   "primary_host": "m5",
   "engines": {
     "rust_m5": {
-      "median_ms": 15.87,
-      "scale_ms_median": 15.87,
-      "single_thread_median_ms": 16.7,
-      "peak_rss_mib": 3.469,
-      "single_thread_peak_rss_mib": 3.484,
+      "median_ms": 17.271,
+      "scale_ms_median": 17.271,
+      "single_thread_median_ms": 17.709,
+      "peak_rss_mib": 3.969,
+      "single_thread_peak_rss_mib": 4.0,
       "n_obs": 4443,
       "threads": "auto (<= 8 via std::thread::scope); 1-thread also measured"
     },
     "python_m5": {
-      "median_ms": 5007.146,
-      "scale_ms_median": 5007.146,
-      "peak_rss_mib": 73.625,
+      "median_ms": 680.925,
+      "scale_ms_median": 680.925,
+      "peak_rss_mib": 73.156,
       "n_obs": 4443,
       "threads": 1
     },
     "r_m5": {
-      "median_ms": 4435.768,
-      "scale_ms_median": 4435.768,
-      "peak_rss_mib": 184.266,
+      "median_ms": 1190.845,
+      "scale_ms_median": 1190.845,
+      "peak_rss_mib": 157.781,
       "n_obs": 4443,
       "threads": 1
     }
   },
   "speedups": {
-    "rust_vs_python": 315.5,
-    "rust_1t_vs_python": 299.84,
-    "rust_vs_r": 279.5,
-    "rust_1t_vs_r": 265.62
+    "rust_vs_python": 39.43,
+    "rust_1t_vs_python": 38.45,
+    "rust_vs_r": 68.95,
+    "rust_1t_vs_r": 67.25
   },
   "parity": {
     "max_abs_diff": 9.681260793037438e-09,
@@ -41,7 +41,7 @@
     "r_gls_beta_max_abs_diff": 8.304907000988848e-08,
     "crossed_beta": 4.196909486609002e-11,
     "crossed_ll": 2.8421709430404007e-13,
-    "crossed_phi_a": 0.0,
+    "crossed_phi_a": 1.3439915153012905e-10,
     "crossed_kr_se": 2.7122679102653535e-10,
     "crossed_icc_adj": 7.799828560806077e-10,
     "crossed_r2_marg": 5.898317390062857e-10,

@@ -601,7 +601,7 @@ def main() -> None:
     py_crossed = _python_crossed_reml(crossed_payload)
     record("crossed_beta", rs_crossed["beta"], py_crossed["beta"])
     record("crossed_ll", rs_crossed["log_lik"], py_crossed["log_lik"])
-    record("crossed_phi_a", rs_crossed["phi"], rs_crossed["phi"])  # check FE SE via fixed_effects below
+    record("crossed_phi_a", rs_crossed["phi_a"], py_crossed["phi_a"])
     fe_se_rs = [row["se"] for row in rs_crossed["fixed_effects"]]
     fe_se_py = [math.sqrt(py_crossed["phi_a"][i][i]) for i in range(len(fe_se_rs))]
     record("crossed_kr_se", fe_se_rs, fe_se_py)
@@ -672,12 +672,19 @@ print(json.dumps(python_repeated_reml(payload)))
             check=True,
         )
         rust_1t_ms, rust_1t_rss, rust_1t_out = _measure_cmd(
-            [str(RUST_BIN), "fit-lmm", "--input", str(scale_mxlm), "--threads", "1"], runs=5
+            [str(RUST_BIN), "fit-lmm", "--input", str(scale_mxlm), "--threads", "1", "--ddf", "KR2"],
+            runs=5,
         )
         rust_mt_ms, rust_mt_rss, _ = _measure_cmd(
-            [str(RUST_BIN), "fit-lmm", "--input", str(scale_mxlm), "--threads", "0"], runs=5
+            [str(RUST_BIN), "fit-lmm", "--input", str(scale_mxlm), "--threads", "0", "--ddf", "KR2"],
+            runs=5,
         )
         rust_scale_res = json.loads(rust_1t_out.decode("utf-8"))
+        if rust_scale_res.get("ddf_method") != "KR2" or "phi_a" not in rust_scale_res or "icc_r2" not in rust_scale_res:
+            raise RuntimeError("Scale benchmark failed to compute KR2 / phi_a / icc_r2")
+        for fe_row in rust_scale_res.get("fixed_effects", []):
+            if not math.isfinite(float(fe_row.get("df", 0.0))) or float(fe_row["df"]) <= 0.0:
+                raise RuntimeError(f"Invalid KR2 df in scale output: {fe_row}")
 
         py_ms, py_rss, py_out = _measure_cmd(
             [sys.executable, str(py_bench_script), str(scale_json)], runs=5

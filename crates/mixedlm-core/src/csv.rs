@@ -263,7 +263,8 @@ impl CsvTable {
         Ok(terms)
     }
 
-    /// Builds a `RepeatedSpec` from CSV columns.
+    /// Builds a `RepeatedSpec` from CSV columns, sorting distinct visit levels naturally
+    /// (numerically when all parse as finite `f64`, otherwise lexicographically).
     pub fn build_repeated_spec(
         &self,
         subject_col: &str,
@@ -272,8 +273,50 @@ impl CsvTable {
         coord_cols: Option<&[String]>,
     ) -> Result<RepeatedSpec, MixedLmError> {
         let subjects = self.get_factor_col(subject_col)?;
-        let visit_indices = self.get_factor_col(visit_col)?;
-        let dim = visit_indices.iter().copied().max().map_or(1, |m| m + 1);
+        let vis_col_idx = self.col_index(visit_col)?;
+        let mut distinct: Vec<&str> = Vec::new();
+        let mut seen: HashMap<&str, ()> = HashMap::new();
+        for row in &self.rows {
+            let raw = row[vis_col_idx].as_str();
+            if seen.insert(raw, ()).is_none() {
+                distinct.push(raw);
+            }
+        }
+
+        let mut parsed_nums: Vec<(f64, &str)> = Vec::with_capacity(distinct.len());
+        let mut all_numeric = true;
+        for &raw in &distinct {
+            match raw.parse::<f64>() {
+                Ok(val) if val.is_finite() => parsed_nums.push((val, raw)),
+                _ => {
+                    all_numeric = false;
+                    break;
+                }
+            }
+        }
+
+        let mut visit_map: HashMap<&str, usize> = HashMap::with_capacity(distinct.len());
+        if all_numeric {
+            parsed_nums.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (idx, (_, raw)) in parsed_nums.into_iter().enumerate() {
+                visit_map.insert(raw, idx);
+            }
+        } else {
+            distinct.sort_unstable();
+            for (idx, raw) in distinct.into_iter().enumerate() {
+                visit_map.insert(raw, idx);
+            }
+        }
+
+        let mut visit_indices = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let raw = row[vis_col_idx].as_str();
+            let id = visit_map.get(raw).copied().ok_or_else(|| {
+                MixedLmError::ParseError(format!("missing visit mapping for '{raw}'"))
+            })?;
+            visit_indices.push(id);
+        }
+        let dim = visit_map.len().max(1);
         let coords = if let Some(ccols) = coord_cols {
             let mut cols = Vec::with_capacity(ccols.len());
             for cname in ccols {

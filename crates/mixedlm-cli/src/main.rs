@@ -445,7 +445,7 @@ fn handle_fit_lmm(args: &[String]) -> Result<(), MixedLmError> {
     } else if let Some(ref req) = req_opt {
         parse_ddf_str(req.get("ddf").and_then(JsonValue::as_str).unwrap_or("KR2"))?
     } else {
-        DdfMethod::Residual
+        DdfMethod::KenwardRoger2
     };
 
     let fit = fit_lmm(&spec)?;
@@ -1078,6 +1078,19 @@ fn lmm_fit_to_json(
         DdfMethod::Satterthwaite | DdfMethod::KenwardRoger => Some(compute_kr(fit, false)?),
         DdfMethod::KenwardRoger2 => Some(compute_kr(fit, true)?),
     };
+    let ddf_label = match ddf_method {
+        DdfMethod::KenwardRoger => "KR",
+        DdfMethod::KenwardRoger2 => "KR2",
+        DdfMethod::Satterthwaite => "SATTERTHWAITE",
+        DdfMethod::Residual => "RESIDUAL",
+    };
+    root.insert(
+        "ddf_method".to_string(),
+        JsonValue::String(ddf_label.to_string()),
+    );
+    if let Some(ref kr) = kr_opt {
+        root.insert("phi_a".to_string(), json_matrix(&kr.phi_a));
+    }
     let mut fixed_rows = Vec::with_capacity(fit.beta.len());
     for (i, name) in fit.spec.x_names.iter().enumerate() {
         let mut l = vec![0.0; fit.beta.len()];

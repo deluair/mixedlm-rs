@@ -53,6 +53,84 @@ fn cli_fit_lmm_csv_binary_lrt_and_benchmark() {
         .output()
         .expect("run fit-lmm binary");
     assert!(out_fit_bin.status.success());
+    let bin_stdout = String::from_utf8_lossy(&out_fit_bin.stdout);
+    assert!(bin_stdout.contains("\"ddf_method\": \"KR2\""));
+    assert!(bin_stdout.contains("\"phi_a\""));
+
+    // Reduced model for CLI LRT subcommand
+    let red_json = r#"{
+        "y": [10.2, 11.1, 12.4, 9.5, 10.4, 11.8, 13.1, 14.0, 15.2, 8.9, 9.8, 11.0],
+        "x": [[1, 0], [1, 1], [1, 2], [1, 0], [1, 1], [1, 2], [1, 0], [1, 1], [1, 2], [1, 0], [1, 1], [1, 2]],
+        "x_names": ["intercept", "time"],
+        "g_terms": [],
+        "method": "REML"
+    }"#;
+    let red_path = tmp_dir.join("red.json");
+    fs::write(&red_path, red_json).expect("write reduced json");
+    let out_lrt = Command::new(bin)
+        .args([
+            "lrt",
+            "--full",
+            json_path.to_str().expect("p"),
+            "--reduced",
+            red_path.to_str().expect("p"),
+            "--null",
+            "boundary",
+            "--q",
+            "1",
+        ])
+        .output()
+        .expect("run lrt");
+    assert!(
+        out_lrt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_lrt.stderr)
+    );
+    let lrt_out = String::from_utf8_lossy(&out_lrt.stdout);
+    assert!(lrt_out.contains("lr_stat") && lrt_out.contains("0.5*delta_0 + 0.5*chi2(1)"));
+
+    // CLI fit-glmm subcommand
+    let glmm_json = r#"{
+        "y": [1,0,1,0, 1,1,0,1, 0,0,1,0, 1,1,1,0, 0,1,0,0, 1,0,1,1],
+        "x": [[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],
+              [1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1],[1,0],[1,1]],
+        "g_terms": [{"name":"c","levels":[0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5],"z":[[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1],[1]],"cov_type":"ID"}],
+        "family": "BINOMIAL",
+        "link": "LOGIT",
+        "method": "AGQ",
+        "q_points": 5
+    }"#;
+    let glmm_path = tmp_dir.join("glmm.json");
+    fs::write(&glmm_path, glmm_json).expect("write glmm");
+    let out_glmm = Command::new(bin)
+        .args(["fit-glmm", "--input", glmm_path.to_str().expect("p")])
+        .output()
+        .expect("run fit-glmm");
+    assert!(
+        out_glmm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_glmm.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out_glmm.stdout).contains("icc_r2"));
+
+    // Error exit codes on malformed inputs & unknown subcommands
+    let bad_cmd = Command::new(bin)
+        .args(["unknown-subcmd"])
+        .output()
+        .expect("run unknown");
+    assert!(!bad_cmd.status.success());
+
+    let bad_mxlm_path = tmp_dir.join("bad.mxlm");
+    fs::write(
+        &bad_mxlm_path,
+        b"MXLM\x01\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff",
+    )
+    .expect("write bad mxlm");
+    let bad_mxlm = Command::new(bin)
+        .args(["fit-lmm", "--input", bad_mxlm_path.to_str().expect("p")])
+        .output()
+        .expect("run bad mxlm");
+    assert!(!bad_mxlm.status.success());
 
     let csv_txt = "\
 y,x1,group
